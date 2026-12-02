@@ -1,0 +1,9 @@
+# Copy to lab.local.yaml (git-ignored) and fill in, for example from:
+#   az account show --query "{tenantId:tenantId, subscriptionId:id}" -o yaml
+# AZURE_TENANT_ID / AZURE_SUBSCRIPTION_ID / AZURE_CONFIG_DIR /
+# MEGAPORT_ACCESS_KEY / MEGAPORT_SECRET_KEY override.
+tenantId: 00000000-0000-0000-0000-000000000000
+subscriptionId: 00000000-0000-0000-0000-000000000000
+azureConfigDir: ~/.azure          # az profile folder that is logged in to tenantId
+megaportKey: xxxxxxxx             # portal.megaport.com > Tools > API Key Generator (staging keys differ)
+megaportSecret: xxxxxxxx

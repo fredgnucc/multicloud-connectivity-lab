@@ -1,0 +1,4 @@
+requests>=2.31.0
+pyyaml>=6.0
+azure-identity>=1.15.0
+google-auth>=2.20.0

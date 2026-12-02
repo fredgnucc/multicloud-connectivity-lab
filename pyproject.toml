@@ -1,0 +1,19 @@
+[project]
+name = "multicloud-connectivity"
+version = "0.1.0"
+description = "Azure ExpressRoute (and next Google Cloud Interconnect) over a Megaport Cloud Router, raw REST"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.31.0",
+    "pyyaml>=6.0",
+    "azure-identity>=1.15.0",
+    "google-auth>=2.20.0",
+]
+
+[build-system]
+requires = ["setuptools>=42"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["labkit*"]

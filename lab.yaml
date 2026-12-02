@@ -1,0 +1,113 @@
+# Multicloud connectivity over Megaport: Azure ExpressRoute into a VNet or Virtual WAN. Single source of truth.
+# Tenant, subscription, az profile and provider keys live in lab.local.yaml (git-ignored).
+# Sections reference each other by name; {namePrefix} is filled in everywhere.
+# Entries with `enabled: false` are kept for later and skipped by `up` / `status` (not by `down`).
+
+namePrefix: mcc
+tags:
+  lab: "{namePrefix}"
+
+# What `up` / `status` build (same layer names, gateway / connect differ):
+#   bgp   circuit -> link -> gateway -> connect: ExpressRoute circuit, Megaport MCR + VXCs,
+#         private peering, BGP to Microsoft (ASN 12076), and the `vnet:` below behind it
+#         through an ExpressRoute virtual network gateway. hubs / vwan / routeMaps are ignored.
+#   vwan  vwan -> gateway -> circuit -> link -> connect -> routemap: the circuits land in vWAN hubs.
+# Switching is safe: `down --yes` always removes both.
+scenario: bgp
+
+# Scenario bgp: the VNet behind the circuits. The ExpressRoute virtual network gateway joins the
+# Microsoft edge (MSEE, at the peering location) to this VNet; the MCR then learns
+# addressSpace over BGP. One gateway takes several circuits.
+vnet:
+  resourceGroup: rg-{namePrefix}-vnet
+  location: swedencentral         # any region; some subscriptions refuse westeurope (RequestDisallowedByAzure)
+  addressSpace: 10.74.0.0/16
+  subnet: 10.74.1.0/24
+  gatewaySubnet: 10.74.255.0/27   # named GatewaySubnet, /27 minimum
+  gatewaySku: ErGw1AZ             # smallest zone-redundant SKU, ~30-45 min to build, billed hourly
+
+# One Standard Virtual WAN: hub-to-hub transit (US <-> EU) rides the Microsoft backbone.
+# The RG and vWAN location are immutable once created; hubs may live in other regions.
+vwan:
+  resourceGroup: rg-{namePrefix}-vwan
+  location: westeurope
+  type: Standard
+
+hubs:
+  - name: eu
+    location: westeurope
+    addressPrefix: 10.72.100.0/24
+    spoke: { addressSpace: 10.73.0.0/16, subnet: 10.73.1.0/24 }
+    erGateway: true
+    gatewayScaleUnits: 1          # 1 scale unit = 2 Gbps
+  - name: us
+    enabled: false                # first validation: EU only
+    location: southcentralus      # closest region to the Dallas peering location
+    addressPrefix: 10.70.100.0/24
+    spoke: { addressSpace: 10.71.0.0/16, subnet: 10.71.1.0/24 }
+    erGateway: true
+    gatewayScaleUnits: 1
+
+# One Megaport Cloud Router (MCR) per metro: the private hub every cloud link lands on (Azure
+# ExpressRoute, Google Cloud Partner Interconnect). Each needs its own ASN (transit across the vWAN).
+# capacity must cover every link landing on it: links x circuit bandwidth + attachments. `up link`
+# creates an MCR only when a circuit ordered with `up circuit --cloud ...` lands on it.
+cloudRouters:
+  - name: mcr-{namePrefix}-zrh
+    asn: 65041
+    capacity: 1Gbps               # smallest MCR; billed hourly with megaport.term 1
+    location: 557                 # Megaport Digital Realty ZUR1. Without it: where the Azure ports are;
+                                  # Google only: where the Google ports are, if all in one metro
+
+# A circuit lives in `location` (default: its hub's region), lands on an MCR, and gets one VXC per
+# entry of `links`, each at the full circuit bandwidth. `hub` is only used by scenario vwan.
+circuits:
+  - name: zrh
+    hub: eu
+    location: swedencentral       # ARM region of the circuit resource (metadata only)
+    cloudRouter: mcr-{namePrefix}-zrh
+    resourceGroup: rg-{namePrefix}-er-zrh
+    peeringLocation: Zurich       # Megaport Digital Realty ZUR1 (id 557): Azure primary + secondary ports
+    bandwidthMbps: 50
+    links: [primary]              # one VXC first; add secondary and re-run up link for redundancy
+    primarySubnet: 192.168.43.0/30
+    secondarySubnet: 192.168.43.4/30
+
+megaport:
+  endpoint: https://api.megaport.com   # https://api-staging.megaport.com: own keys, nothing billed
+  term: 1                         # months, MCR and VXCs; 1 = no minimum term, hourly, stops at CANCEL_NOW
+  vlan: 100                       # private peering VLAN, set by Megaport on the circuit
+  syncTimeout: 1800               # seconds to wait for a service key, a product LIVE, the peering
+
+# Google Cloud over the same MCR: Partner Interconnect, Megaport as a Layer 2 partner.
+#   up circuit --cloud google (free): VPC vpc-{namePrefix} + subnet + one Cloud Router (ASN 16550) and one
+#     disabled VLAN attachment per attachment -> pairing key.
+#   up link (billed): Megaport VXC on the pairing key -> attachment PENDING_CUSTOMER.
+#   up gcplink (billed by Google from here): activate -> BGP peer ASN = the MCR's -> BGP UP.
+# Token: gcloud auth application-default login.
+gcp:
+  project: my-gcp-project         # your existing project, compute.googleapis.com enabled
+  region: europe-west6            # Zurich: Megaport has Google ports at ZUR1 (557) and ZH4
+  subnet: 10.76.1.0/24            # advertised to the MCR, then to Azure; must not overlap Azure
+  mtu: 1500                       # VPC and attachment: same value (Azure ExpressRoute is 1500)
+  attachments:
+    - name: zrh
+      cloudRouter: mcr-{namePrefix}-zrh
+      bandwidthMbps: 50           # set on the attachment by Megaport from the VXC rate
+      domain: 1                   # edge availability domain 1 | 2; add a second attachment on 2 for the SLA
+
+# Optional (`up routemap`): per-connection route control on a hub. The first route-map on a hub
+# upgrades the hub's routing (~30 min). connection: spoke | er (er needs circuit:).
+# Guardrails (checked before any call): 2-byte ASNs only, no Azure-reserved ASN in a prepend,
+# no Remove of an Azure-reserved community.
+routeMaps:
+  - name: eu-inbound-tag
+    hub: eu
+    connection: spoke
+    direction: inbound            # inbound | outbound | both
+    rules:
+      - name: tag-eu-spoke
+        match: { condition: Contains, routePrefix: [10.73.0.0/16] }
+        actions:
+          - { type: Add, community: ["65041:100"] }
+        next: Terminate
