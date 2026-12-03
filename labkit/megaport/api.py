@@ -1,4 +1,4 @@
-"""Megaport REST, same rules as arm.py: every call printed as `MP METHOD path -> status`, changes
+"""Megaport REST (api.megaport.com), same rules as azure/arm.py: every call printed as `MP METHOD path -> status`, changes
 journaled (plane "megaport"), --dry-run prints POST bodies, POST never retried (a retried buy can
 order a second MCR or VXC).
 
@@ -8,7 +8,6 @@ its own keys and bills nothing, which is where to try an order first."""
 
 from __future__ import annotations
 
-import json
 import os
 import threading
 import time
@@ -17,7 +16,7 @@ from urllib.parse import urlparse
 
 import requests
 
-from labkit import arm
+from labkit import core
 from labkit.config import Config
 
 AUTH = {"api.megaport.com": "https://auth-m2m.megaport.com/oauth2/token",
@@ -26,13 +25,13 @@ READY = ("CONFIGURED", "LIVE")
 GONE = ("DECOMMISSIONED", "CANCELLED")
 
 
-class MpError(arm.ArmError):
+class MpError(core.LabError):
     pass
 
 
 @dataclass
 class Client:
-    arm: arm.Client               # dry-run flag and change journal are shared with ARM
+    c: core.Client                # the run: dry-run flag and change journal
     key: str
     secret: str
     endpoint: str
@@ -42,7 +41,11 @@ class Client:
     local: threading.local = field(default_factory=threading.local)
 
 
-def client(c: arm.Client, cfg: Config) -> Client:
+def has_key(cfg: Config) -> bool:
+    return bool(cfg.megaportKey and cfg.megaportSecret)
+
+
+def client(c: core.Client, cfg: Config) -> Client:
     if not (cfg.megaportKey and cfg.megaportSecret):
         raise MpError("no Megaport API key: set megaportKey and megaportSecret in lab.local.yaml "
                       "(see lab.local.example.yaml) or MEGAPORT_ACCESS_KEY / MEGAPORT_SECRET_KEY")
@@ -80,13 +83,13 @@ def _token(m: Client) -> str:
 def call(m: Client, method: str, path: str, body=None, ok404: bool = False, quiet: bool = False):
     """One request. Returns the response's `data` ({} when empty), None in dry-run for writes and
     on 404 with ok404; raises MpError on >= 400."""
-    if m.arm.dry_run and method != "GET":
-        print(f"  {arm.DO} [dry-run] MP {method} {path}")
+    if m.c.dry_run and method != "GET":
+        print(f"  {core.DO} [dry-run] MP {method} {path}")
         if body is not None:
-            print("    " + json.dumps(body, indent=2).replace("\n", "\n    "))
+            print(core.dump(body))
         return None
-    for attempt in range(arm.RETRIES):
-        last = attempt == arm.RETRIES - 1 or method == "POST"
+    for attempt in range(core.RETRIES):
+        last = attempt == core.RETRIES - 1 or method == "POST"
         try:
             r = _session(m).request(method, m.endpoint + path, json=body, timeout=(10, 120), headers={
                 "Authorization": f"Bearer {_token(m)}", "Accept": "application/json"})
@@ -96,14 +99,14 @@ def call(m: Client, method: str, path: str, body=None, ok404: bool = False, quie
             _session(m, fresh=True)
             time.sleep(2 ** attempt)
             continue
-        if r.status_code in arm.RETRY_STATUS and not last:
-            print(f"  {arm.WARN} MP {method} {r.status_code}, retrying")
+        if r.status_code in core.RETRY_STATUS and not last:
+            print(f"  {core.WARN} MP {method} {r.status_code}, retrying")
             time.sleep(int(r.headers.get("Retry-After", min(2 ** (attempt + 2), 60))))
             continue
         break
-    arm.record(m.arm, "megaport", method, path, r.status_code)
+    core.record(m.c, "megaport", method, path, r.status_code)
     if not quiet:
-        print(f"  {arm.FAIL if r.status_code >= 400 else arm.DO} MP {method} {path} -> {r.status_code}")
+        print(f"  {core.FAIL if r.status_code >= 400 else core.DO} MP {method} {path} -> {r.status_code}")
     if r.status_code == 401:
         m.token = ""
     if r.status_code == 404 and ok404:
@@ -125,12 +128,12 @@ def buy(m: Client, design: list[dict]) -> list[dict] | None:
 
 def cancel(m: Client, uid: str, label: str) -> None:
     """CANCEL_NOW: billing stops now (MCRs only take this one); 202 = an approval was requested instead."""
-    if m.arm.dry_run:
-        print(f"  {arm.DO} [dry-run] MP POST /v3/product/{uid}/action/CANCEL_NOW ({label})")
+    if m.c.dry_run:
+        print(f"  {core.DO} [dry-run] MP POST /v3/product/{uid}/action/CANCEL_NOW ({label})")
         return
     r = call(m, "POST", f"/v3/product/{uid}/action/CANCEL_NOW", ok404=True)
     if r is None:
-        print(f"  {arm.OK} {label} already gone")
+        print(f"  {core.OK} {label} already gone")
 
 
 def alive(x: dict) -> bool:
@@ -161,11 +164,6 @@ def asn(x: dict) -> int:
     return int(((x.get("resources") or {}).get("virtual_router") or {}).get("mcrAsn") or 0)
 
 
-def azure_ports(m: Client, service_key: str) -> dict:
-    """The Azure ports behind a service key: {megaports: [{productUid, type, vxc, locationId, ...}], ...}."""
-    return get(m, f"/v2/secure/azure/{service_key}") or {}
-
-
 def locations(m: Client) -> list[dict]:
     return get(m, "/v3/locations") or []
 
@@ -177,12 +175,12 @@ def wait(m: Client, uid: str, label: str, want: tuple[str, ...], timeout: int) -
         x = product(m, uid)
         s = str((x or {}).get("provisioningStatus") or "DECOMMISSIONED").upper()
         if s in want:
-            print(f"  {arm.OK} {label}: {s}")
+            print(f"  {core.OK} {label}: {s}")
             return x or {}
         if time.time() > deadline:
             raise MpError(f"{label} still {s} after {timeout}s; check it in portal.megaport.com, then re-run "
                           "(existing products are reused)")
         if s != last:
-            print(f"  {arm.WAIT} {label}: {s}")
+            print(f"  {core.WAIT} {label}: {s}")
             last = s
         time.sleep(15)

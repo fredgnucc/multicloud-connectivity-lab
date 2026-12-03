@@ -7,6 +7,13 @@ namePrefix: mcc
 tags:
   lab: "{namePrefix}"
 
+# Azure resource providers, registered by `up providers` (the first layer). Every `up` checks them
+# before any change; `down` leaves them registered (free, shared with the subscription).
+providers:
+  - Microsoft.Network              # circuits, VNet, ER gateway, connections, vWAN
+  - Microsoft.ContainerInstance    # vm.azureTarget aci (netshoot ping target)
+  - Microsoft.Compute              # vm.azureTarget vm (Ubuntu ping target)
+
 # What `up` / `status` build (same layer names, gateway / connect differ):
 #   bgp   circuit -> link -> gateway -> connect: ExpressRoute circuit, Megaport MCR + VXCs,
 #         private peering, BGP to Microsoft (ASN 12076), and the `vnet:` below behind it
@@ -95,6 +102,19 @@ gcp:
       cloudRouter: mcr-{namePrefix}-zrh
       bandwidthMbps: 50           # set on the attachment by Megaport from the VXC rate
       domain: 1                   # edge availability domain 1 | 2; add a second attachment on 2 for the SLA
+
+# Scenario bgp with both clouds (`up vm`, after connect and gcplink): a target on each side to ping
+# across the MCR. Azure (no public IP, nobody logs in): azureTarget aci = netshoot container on
+# Container Instances in aciSubnet (~1 min, answers ping and curl on :80), vm = Ubuntu VM at
+# vnet.subnet .4. Google: Debian in gcp.subnet, no external IP, SSH through IAP.
+# Delete the section to drop the layer.
+vm:
+  azureTarget: aci
+  aciSubnet: 10.74.2.0/24         # delegated to Container Instances; also added to the VNet by up gateway
+  azureSize: Standard_B2ts_v2     # azureTarget vm; small B sizes can be NotAvailableForSubscription or
+                                  # out of capacity (AllocationFailed) in some regions: try another size
+  googleMachineType: e2-micro     # not free tier outside the US regions: ~USD 7-9/month, billed per second
+  googleZone: europe-west6-a
 
 # Optional (`up routemap`): per-connection route control on a hub. The first route-map on a hub
 # upgrades the hub's routing (~30 min). connection: spoke | er (er needs circuit:).

@@ -1,4 +1,4 @@
-"""ARM REST, Go style: one struct (Client) and plain functions that take it.
+"""Azure Resource Manager REST: plain functions that take the run context (core.Client).
 
 Every call is printed as METHOD path -> status, so the output reads like the wire.
 Long-running operations are waited on in one place, the way azure-core does it:
@@ -10,65 +10,26 @@ from __future__ import annotations
 import base64
 import json
 import os
-import re
-import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
-from typing import Callable, Iterable
 
 import requests
 
+from labkit import core
+from labkit.core import DO, FAIL, OK, RETRIES, RETRY_STATUS, RULE, WAIT, WARN
+
 ARM = "https://management.azure.com"
+API_RG = "2022-09-01"
+API_NET = "2024-05-01"
+NET = "Microsoft.Network"
 _OK = {"succeeded"}
 _FAILED = {"failed", "canceled", "cancelled"}
-RETRY_STATUS = {429, 500, 502, 503, 504}
-RETRIES = 6
-
-# Console markers, same as the original scripts: done/exists, change on the wire, waiting, warning, failed.
-OK, DO, WAIT, WARN, FAIL = "✓", "⚡", "·", "!", "✗"
-RULE = "─" * 64
 
 
-def section(title: str) -> None:
-    """── title ─────── : one per step, so a long run reads as a list of steps."""
-    print(f"\n── {title} {'─' * max(4, 60 - len(title))}")
-# POSTs that read rather than change: kept out of the change journal
-_READ_POST = re.compile(r"/(list\w*|get\w*|arpTables/\w+|routeTables\w*/\w+|effectiveRoutes)$", re.I)
-
-
-class ArmError(Exception):
+class ArmError(core.LabError):
     pass
 
 
-@dataclass
-class Client:
-    """Safe to share across threads: one HTTP session per thread, token cache under a lock."""
-    subscription: str
-    tenant: str | None = None   # tokens are requested for this tenant, whatever the az default is
-    dry_run: bool = False
-    router_only: bool = False     # up link: stop once the Cloud Router / MCR is ready (no links)
-    clouds: tuple = ()            # up circuit --cloud: which circuits to order (azure, google)
-    credential: object = None
-    tokens: dict = field(default_factory=dict)
-    lock: threading.Lock = field(default_factory=threading.Lock)
-    local: threading.local = field(default_factory=threading.local)
-    journal: str | None = None    # JSONL file: one line per change (PUT/PATCH/DELETE/changing POST)
-    run: str = ""                 # run id written on every journal line
-
-
-def record(c: Client, plane: str, method: str, target: str, status: int, api: str = "") -> None:
-    """Append one change to c.journal; reads, read-only POSTs and dry-runs are skipped."""
-    if not c.journal or c.dry_run or method == "GET" or (method == "POST" and _READ_POST.search(target)):
-        return
-    result = ("absent" if method == "DELETE" and status == 404 else "failed" if status >= 400
-              else "deleted" if method == "DELETE" else "created" if status == 201 else "accepted" if status == 202
-              else "updated" if method in ("PUT", "PATCH") else "done")
-    line = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "run": c.run, "tenant": c.tenant,
-            "subscription": c.subscription, "plane": plane, "method": method, "target": target,
-            **({"api": api} if api else {}), "status": status, "result": result}
-    with c.lock, open(c.journal, "a", encoding="utf-8") as f:
-        f.write(json.dumps(line) + "\n")
+Client = core.Client
 
 
 def _session(c: Client, fresh: bool = False) -> requests.Session:
@@ -101,28 +62,6 @@ def token(c: Client, scope: str = f"{ARM}/.default") -> str:
         return t.token
 
 
-def each(fn: Callable, items: Iterable, workers: int = 8) -> None:
-    """fn(item) for every item, concurrently: a goroutine per item plus a WaitGroup.
-    Every item runs to the end; then the first error is raised and the others printed."""
-    items = list(items)
-    if len(items) < 2:
-        for i in items:
-            fn(i)
-        return
-    with ThreadPoolExecutor(min(workers, len(items))) as ex:
-        futures = [ex.submit(fn, i) for i in items]
-    errors = [f.exception() for f in futures if f.exception()]
-    for e in errors[1:]:
-        print(f"  {WARN} also failed: {str(e).splitlines()[0]}")
-    if errors:
-        raise errors[0]
-
-
-def parallel(*jobs: Callable[[], object]) -> None:
-    """Run independent no-argument functions concurrently; same error rules as each()."""
-    each(lambda job: job(), jobs)
-
-
 def rg_id(c: Client, rg: str) -> str:
     return f"/subscriptions/{c.subscription}/resourceGroups/{rg}"
 
@@ -142,15 +81,16 @@ def call(c: Client, method: str, path: str, api: str, body: dict | None = None,
     if c.dry_run and method != "GET":
         print(f"  {DO} [dry-run] {method} {_short(c, path)}?api-version={api}")
         if body is not None:
-            print("    " + json.dumps(body, indent=2).replace("\n", "\n    "))
+            print(core.dump(body))
         return None
-    r = _send(c, method, f"{ARM}{path}?api-version={api}",
+    r = _send(c, method, f"{ARM}{path}{'&' if '?' in path else '?'}api-version={api}",
               None if body is None else json.dumps(body))
-    record(c, "arm", method, path, r.status_code, api)
+    core.record(c, "arm", method, path, r.status_code, api)
     if not quiet:
-        mark = OK if method == "DELETE" and r.status_code == 404 else FAIL if r.status_code >= 400 else DO
-        print(f"  {mark} {method} {_short(c, path)} -> {r.status_code}"
-              + (" (already absent)" if mark == OK else ""))
+        # ARM answers DELETE with 204 when there was nothing to delete (a real delete is 200 / 202)
+        gone = method == "DELETE" and r.status_code in (204, 404)
+        mark = OK if gone else FAIL if r.status_code >= 400 else DO
+        print(f"  {mark} {method} {_short(c, path)} -> {r.status_code}" + (" (already absent)" if gone else ""))
     if r.status_code == 404 and ok404:
         return r
     if r.status_code >= 400:
@@ -212,7 +152,7 @@ def ensure(c: Client, path: str, api: str, body: dict, timeout: int = 1800) -> d
     return put(c, path, api, body, timeout)
 
 
-def ensure_rg(c: Client, rg: str, location: str, tags: dict, api: str = "2022-09-01") -> dict:
+def ensure_rg(c: Client, rg: str, location: str, tags: dict, api: str = API_RG) -> dict:
     """Create the RG only if missing. An RG's location is immutable (re-PUT elsewhere -> 409
     InvalidResourceGroupLocation) but only holds its metadata: resources inside may live in any
     region, so an existing RG is reused wherever it is, never deleted to be moved."""

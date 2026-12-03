@@ -11,7 +11,7 @@ __pycache__/
 dist/
 build/
 
-# Local notes - never pushed
+# Internal notes / design journal — local only, never pushed
 INTERNAL.md
 
 # Private handoff - local only, never pushed

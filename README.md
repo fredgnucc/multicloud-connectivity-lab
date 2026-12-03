@@ -27,7 +27,7 @@ SDK classes. `lab.yaml` is the single source of truth; resource names derive fro
 | Portal | URL | What you see there |
 |---|---|---|
 | Azure portal | https://portal.azure.com | `rg-mcc-er-zrh`: the circuit `erc-mcc-zrh` (provider status, peerings, ARP and route tables); `rg-mcc-vnet`: the VNet and the gateway `vgw-mcc` |
-| Megaport portal | https://portal.megaport.com | the MCR `mcr-mcc-zrh` and its VXCs; MCR → **Looking Glass**: BGP neighbours and routes |
+| Megaport portal | https://portal.megaport.com | the MCR `mcr-mcc-zrh` and its VXCs; Monitoring & Diagnostics → **MCR Looking Glass**: BGP neighbours and routes |
 | Google Cloud console | https://console.cloud.google.com | **Network Connectivity → Interconnect → VLAN attachments**: `vlan-mcc-zrh`; **Cloud Routers**: `cr-mcc-zrh`, its BGP session and learned routes; **VPC networks**: `vpc-mcc` |
 
 ## Before you start
@@ -58,12 +58,33 @@ address spaces, the Megaport location and ASN.
 Every command first checks the target: the token's tenant must be `tenantId` and `subscriptionId`
 must live there, else it stops before any change with the `az login` command that fixes it.
 
+Check everything the lab talks to before the first paid step. `check` is read-only: Azure login,
+permissions and resource providers, the Megaport API key, Google ADC, project and region. Each
+failure comes with the command that fixes it:
+
+```powershell
+python lab.py check
+```
+
+A fresh subscription usually lacks some resource providers listed under `providers:` in
+`lab.yaml`. Register them (free, once per subscription, up to a few minutes each); every `up` checks
+them first and stops with this command if one is missing:
+
+```powershell
+python lab.py up providers
+```
+
+Check: `python lab.py check` ends with `✓ ready`.
+
 How to run the steps below:
 - One command per step; check the result before going to the next.
 - Every step is idempotent: if it fails, fix the cause and run the same command again.
-- `--dry-run` on any `up` prints the requests and bodies without changing anything. Do it first on
-  every billed step.
-- Billed steps need `--yes`.
+- Optional: add `--dry-run` to any `up` command to preview it first. It reads the current state and
+  prints the requests and bodies it would send, without changing anything. It does not ask the
+  providers whether they would accept the order.
+- Billed steps and every `down` ask `Continue? [y/N]` first. The commands below carry `--yes`, which
+  skips the question, so a pasted block runs straight through (a question would swallow the next
+  pasted line as its answer). Drop `--yes` to be asked.
 - `python lab.py status` tells you at any time what is deployed and which command comes next.
 - `up` refuses a step whose prerequisites are missing and prints the command to run first.
 - `circuit` and `link` take `--cloud azure`, `--cloud google` or `--cloud azure,google`. Without it,
@@ -87,7 +108,6 @@ private peering and BGP on both sides from the VXC order.
 and the circuit `erc-mcc-zrh`, Standard, Metered, 50 Mbps.
 
 ```powershell
-python lab.py up circuit --cloud azure --dry-run
 python lab.py up circuit --cloud azure
 ```
 
@@ -98,7 +118,6 @@ portal: the circuit shows Provider status **Not provisioned** and the same servi
 1 Gbps, at `cloudRouters[].location`. `--router-only` stops once it is LIVE, before any VXC.
 
 ```powershell
-python lab.py up link --cloud azure --router-only --dry-run
 python lab.py up link --cloud azure --router-only --yes
 ```
 
@@ -108,29 +127,33 @@ Check: the run ends with `--router-only: MCR(s) ready`; Megaport portal: `mcr-mc
 Megaport builds the private peering (VLAN 100, `192.168.43.0/30`) and the BGP session to Microsoft.
 
 ```powershell
-python lab.py up link --cloud azure --dry-run
 python lab.py up link --cloud azure --yes
 ```
 
 Check: the run prints `private peering by Megaport: vlan 100, peerASN 65041`; Azure portal: the
 circuit's Provider status is **Provisioned** and **Azure private** peering is configured.
 
-**4. BGP to Microsoft** (read-only): ARP, BGP summary and routes, asked from the Microsoft edge.
+**4. BGP to Microsoft** (read-only): ARP, BGP summary and routes, asked from the Microsoft edge,
+then the MCR's side through the Megaport Looking Glass API (BGP table, routes received from and
+advertised to each neighbour).
 
 ```powershell
 python lab.py live
 ```
 
 Check: `arpTables` resolves `192.168.43.1` (the MCR), and `routeTablesSummary` shows
-`neighbor 192.168.43.1 AS 65041 up ...`.
+`neighbor 192.168.43.1 AS 65041 up ...`. Once the gateway exists (step 5), run it again: the edge
+learns `10.74.0.0/16` from AS 65515, and the MCR block shows `received from 192.168.43.2 10.74.0.0/16`.
+Megaport portal: Monitoring & Diagnostics → **MCR Looking Glass** shows the same data.
 
 **5. VNet and gateway** (30 to 45 min, the ExpressRoute gateway; **billed hourly**): `rg-mcc-vnet`,
 VNet `vnet-mcc` `10.74.0.0/16` with `GatewaySubnet`, gateway `vgw-mcc` (ErGw1AZ), then the connection
-`conn-mcc-zrh` from the circuit to it.
+`conn-mcc-zrh` (~5 min, free). The connection is only an Azure object that links the circuit to the
+ER gateway; nothing new is built. It is made by whichever of `up link` and
+`up gateway` finishes last, so the order doesn't matter (`python lab.py up connect` re-runs it alone).
 
 ```powershell
-python lab.py up gateway connect --dry-run
-python lab.py up gateway connect
+python lab.py up gateway
 ```
 
 Check: `status` marks `gateway` and `connect` `deployed`; Azure portal: `vgw-mcc` → Connections →
@@ -153,7 +176,6 @@ Google only? Skip Part 1. Step 7 then buys the MCR too (add `--router-only` firs
 (type PARTNER, edge availability domain 1, **disabled**).
 
 ```powershell
-python lab.py up circuit --cloud google --dry-run
 python lab.py up circuit --cloud google
 ```
 
@@ -163,19 +185,18 @@ Check: `status` lists `google zrh vlan-mcc-zrh: PENDING_PARTNER, pairing key ...
 up the Google ports behind the pairing key and buys the VXC `mcc-gcp-zrh`, 50 Mbps, from the MCR.
 
 ```powershell
-python lab.py up link --cloud google --dry-run
 python lab.py up link --cloud google --yes
 ```
 
-Check in the dry-run first: the line `Google port ...` should be in the MCR's metro (see
-[Known issues](#known-issues)). After the run: `vlan-mcc-zrh PENDING_CUSTOMER: partner Megaport / ...`,
+Check in the dry-run first: the line `Google port ... metro Zurich, like the MCR` (Equinix ZH4 for an
+MCR in Digital Realty ZUR1). If no Google port is in the MCR's metro, `link` stops before buying and
+lists the metros on offer. After the run: `vlan-mcc-zrh PENDING_CUSTOMER: partner Megaport / ...`,
 then `next: python lab.py up gcplink --yes`.
 
 **8. Activate and BGP to Google** (~1 min, **Google bills from here**): `PATCH adminEnabled: true`,
 peer ASN 65041 on the Cloud Router's BGP peer, then wait for the session.
 
 ```powershell
-python lab.py up gcplink --dry-run
 python lab.py up gcplink --yes
 ```
 
@@ -186,34 +207,61 @@ Measured: attachment `ACTIVE` in 39 s, BGP Established right after the peer ASN 
 
 ## Part 3: Azure and Google see each other
 
-With both parts up, the MCR re-advertises each cloud's prefixes to the other. There is no test VM in
-the lab: the check is at the routing level, from each cloud's own view.
+With both parts up, the MCR re-advertises each cloud's prefixes to the other. First check the
+routes from each cloud's own view, then ping across with a small target on each side.
 
 **9. Routes on both sides** (read-only):
 
 ```powershell
-python lab.py live      # Azure: the Microsoft edge's route table
+python lab.py live      # Azure: the Microsoft edge's route table, then the MCR's (Looking Glass)
 python lab.py show      # everything, including the Google BGP state and learned routes
 ```
 
-Check (expected values: Parts 1 and 2 were each run live, the two together not yet):
+Check (measured live 2026-12-03):
 - Azure (`live`, or Azure portal: circuit → Peerings → Azure private → route table): `10.76.1.0/24`
   via `192.168.43.1`, path `65041 16550`;
+- MCR (`live`): `advertised to 192.168.43.2 10.76.1.0/24, ...` and `advertised to 169.254.55.17 10.74.0.0/16, ...`;
 - Google (`show`): `[gcplink] vlan-mcc-zrh: BGP UP Established peer ASN 65041 learned 1: 10.74.0.0/16`;
   the AS path `65041 12076` is in the Google console: Cloud Routers → `cr-mcc-zrh` → learned routes;
-- Megaport portal: MCR → Looking Glass shows both prefixes.
+- Megaport portal: Monitoring & Diagnostics → MCR Looking Glass shows both prefixes.
+
+**10. Ping from Google to Azure** (~USD 0.05/h for both sides): nothing exposed to the internet.
+Azure (`vm.azureTarget: aci`, default): `ci-mcc`, a [netshoot](https://github.com/nicolaka/netshoot)
+container on Container Instances in `snet-aci` (`10.74.2.0/24`, delegated), private IP picked by
+Azure, ready in ~1 min; it answers ping, and `curl` on port 80. `azureTarget: vm` builds a
+`Standard_B2ts_v2` Ubuntu at `10.74.1.4` instead (NSG with the default rules; `VirtualNetwork`
+includes what the gateway learns), when capacity allows.
+Google: `vm-mcc`, `e2-micro` Debian in `snet-mcc`, no external IP, SSH through IAP (firewall: tcp/22
+from `35.235.240.0/20`, ICMP from `10.74.0.0/16`).
+
+```powershell
+python lab.py up vm                                # prints the target IP and the test commands
+gcloud compute ssh vm-mcc --project my-gcp-project --zone europe-west6-a --tunnel-through-iap   # up vm prints yours
+```
+
+Then on the Google VM: `ping -c 4 <IP>; curl -s http://<IP>` (`python lab.py show` prints them).
+Check: replies, and `hello from azure`; the round trip is mostly the Zurich → Sweden Central
+distance (the Microsoft edge is in Zurich, the VNet in Sweden Central).
+
+Measured 2026-12-03: 20/20 replies, `hello from azure`, rtt avg **96.5 ms** (92.9 to 116.6), TTL 61.
+That run's Google VXC had landed on Google's Stockholm port (the bug fixed since, see
+[Known issues](#known-issues)), so each packet went Zurich → Stockholm (Google) → Zurich (MCR) →
+Sweden Central (Microsoft), about three times the direct path. The Megaport portal shows each VXC's
+B-end location.
+`python lab.py down vm --yes` removes both sides (`down` does too); `snet-aci` stays with the VNet.
 
 `up link --cloud azure,google` and `up circuit --cloud azure,google` do both clouds in one run.
 
 ## Clean up
 
-Stop the bills first, delete the free parts last. Each command is a dry-run without `--yes`.
+Stop the bills first, delete the free parts last. Without `--yes`, each command asks before deleting.
 
 ![Down, per cloud, in 3 steps](docs/images/multicloud-connectivity-teardown.png)
 
 Google, in 3 steps:
 
 ```powershell
+python lab.py down vm --yes                       # the test VMs, if you made them (both sides)
 python lab.py down gcplink --yes                  # attachment disabled: Google stops billing
 python lab.py down link --cloud google --yes      # Google VXC cancelled (the MCR too if no Azure VXC is left)
 python lab.py down circuit --cloud google --yes   # attachment, Cloud Router, subnet, VPC (free)
@@ -258,8 +306,11 @@ use): delete it and create a new one with `up circuit --cloud google`.
 
 ## Known issues
 
-- Google port choice: Megaport lists the Google ports for a pairing key in many locations. When none
-  has the MCR's exact `locationId`, `link` takes the first one, which can be in another metro
-  (Stockholm in one Zurich run). Check the `Google port` line of `up link --cloud google --dry-run`
-  before buying. A fix that matches by metro is planned.
+- Google port choice (fixed after the 2026-12-03 run): Megaport lists the Google ports for a pairing
+  key in a dozen metros (Zurich run: Amsterdam, Brussels, Frankfurt x2, Helsinki, London, Madrid,
+  Milan, Paris x2, Stockholm, Zurich). `link` used to take the first one when none had the MCR's exact
+  building, and bought Stockholm: ~96 ms Google ↔ Azure. It now matches the MCR's metro (ZUR1 →
+  Equinix ZH4) and stops if there is none. A VXC bought before the fix keeps its port: `down link
+  --cloud google --yes`, `down circuit --cloud google --yes`, then Part 2 again (the pairing key is
+  single use).
 - `live` prints `AS None` for the circuit's peer ASN on some runs (cosmetic).

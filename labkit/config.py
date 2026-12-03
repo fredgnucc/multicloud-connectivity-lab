@@ -122,6 +122,17 @@ class Gcp:
 
 
 @dataclass
+class Vm:
+    """Layer vm (scenario bgp): a ping target in Azure and a small VM in Google, to ping across the MCR."""
+    azureTarget: str = "aci"         # aci: netshoot container (Container Instances) | vm: Ubuntu VM
+    aciSubnet: str = ""              # azureTarget aci: delegated subnet inside vnet.addressSpace
+    aciImage: str = "nicolaka/netshoot"
+    azureSize: str = "Standard_B2ts_v2"
+    googleMachineType: str = "e2-micro"
+    googleZone: str = ""             # default: <gcp.region>-a
+
+
+@dataclass
 class Megaport:
     endpoint: str = "https://api.megaport.com"   # or https://api-staging.megaport.com (own keys, no billing)
     term: int = 1                                # months, MCR and VXCs; 1 = no minimum, billed hourly
@@ -143,7 +154,9 @@ class Config:
     scenario: str = "vwan"
     vnet: Vnet | None = None
     gcp: Gcp | None = None
+    vm: Vm | None = None
     megaport: Megaport = field(default_factory=Megaport)
+    providers: list[str] = field(default_factory=list)
     megaportKey: str = ""
     megaportSecret: str = ""
     azureConfigDir: str = ""
@@ -213,6 +226,8 @@ def load(path: str | Path, env: str = "") -> Config:
         gcp=Gcp(**{**raw["gcp"], "attachments": [GcpAttachment(**{**a, "bandwidthMbps": int(a["bandwidthMbps"])})
                                                   for a in raw["gcp"].get("attachments") or []]})
         if raw.get("gcp") else None,
+        vm=Vm(**raw["vm"]) if raw.get("vm") is not None else None,
+        providers=list(raw.get("providers") or []),
         hubs=[Hub(**{**h, "spoke": Spoke(**h["spoke"]) if h.get("spoke") else None}) for h in raw["hubs"]],
         cloudRouters=[CloudRouter(**{**r, "asn": int(r["asn"])}) for r in raw["cloudRouters"]],
         circuits=[Circuit(**{**c, "bandwidthMbps": int(c["bandwidthMbps"])}) for c in raw["circuits"]],
@@ -265,6 +280,17 @@ def check(cfg: Config) -> None:
         names = [a.name for a in g.attachments]
         if dups := {n for n in names if names.count(n) > 1}:
             raise ValueError(f"lab.yaml: gcp: duplicate attachment names {sorted(dups)}")
+    if cfg.vm and not (cfg.vnet and cfg.gcp):
+        raise ValueError("lab.yaml: vm: needs both a vnet: and a gcp: section (one VM on each side)")
+    if cfg.vm and cfg.vm.azureTarget not in ("aci", "vm"):
+        raise ValueError(f"lab.yaml: vm.azureTarget must be aci or vm, not {cfg.vm.azureTarget}")
+    if cfg.vm and cfg.vnet and (s := aci_subnet(cfg)):
+        taken = [ipaddress.ip_network(cfg.vnet.subnet), ipaddress.ip_network(cfg.vnet.gatewaySubnet)]
+        if not s.subnet_of(ipaddress.ip_network(cfg.vnet.addressSpace)) or any(s.overlaps(t) for t in taken):
+            raise ValueError(f"lab.yaml: vm.aciSubnet {s} must be inside vnet.addressSpace and apart from "
+                             "vnet.subnet and vnet.gatewaySubnet")
+    elif cfg.vm and cfg.vm.azureTarget == "aci":
+        raise ValueError("lab.yaml: vm.azureTarget aci needs vm.aciSubnet (e.g. 10.74.2.0/24)")
     for i, (a, na) in enumerate(nets):
         for b, nb in nets[i + 1:]:
             if na.overlaps(nb):
@@ -471,3 +497,24 @@ def gcp_attachment_name(cfg: Config, a: GcpAttachment) -> str:
 
 def gcp_vxc_name(cfg: Config, a: GcpAttachment) -> str:
     return f"{_p(cfg)}-gcp-{a.name}"
+
+
+def vm_name(cfg: Config) -> str:
+    """Both test VMs (Azure and Google) and the Google network tag their firewall rules target."""
+    return f"vm-{_p(cfg)}"
+
+
+def azure_vm_ip(cfg: Config) -> str:
+    """Static: the Google side pings a known address. Azure keeps .1-.3 of every subnet, so .4."""
+    return str(list(ipaddress.ip_network(cfg.vnet.subnet).hosts())[3])
+
+
+def aci_subnet(cfg: Config) -> ipaddress.IPv4Network | None:
+    """The delegated subnet for the netshoot container, only when vm.azureTarget is aci."""
+    if cfg.vm and cfg.vm.azureTarget == "aci" and cfg.vm.aciSubnet:
+        return ipaddress.ip_network(cfg.vm.aciSubnet)
+    return None
+
+
+def google_vm_zone(cfg: Config) -> str:
+    return cfg.vm.googleZone or f"{cfg.gcp.region}-a"

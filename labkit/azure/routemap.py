@@ -7,20 +7,22 @@ hub's routing (~30 min); later PUTs are faster. An identical Succeeded routeMap 
 
 from __future__ import annotations
 
-from labkit import arm, config
+from labkit import config, core
+from labkit.azure import arm
 from labkit.config import Config, RouteMap
-from labkit.connect import API_ERCONN, erconn_id
-from labkit.vwan import API_NET, hub_id, hvconn_id
+from labkit.azure.connect import API_ERCONN, erconn_id
+from labkit.azure.arm import API_NET
+from labkit.azure.vwan import hub_id, hvconn_id
 
 API_RM = "2025-07-01"
 _KEYS = ("routePrefix", "asPath", "community")
 
 
-def rm_id(c: arm.Client, cfg: Config, m: RouteMap) -> str:
+def rm_id(c: core.Client, cfg: Config, m: RouteMap) -> str:
     return f"{hub_id(c, cfg, config.hub(cfg, m.hub))}/routeMaps/{config.route_map_name(cfg, m)}"
 
 
-def target(c: arm.Client, cfg: Config, m: RouteMap) -> tuple[str, str]:
+def target(c: core.Client, cfg: Config, m: RouteMap) -> tuple[str, str]:
     """(connection id, api version) the route-map is wired on."""
     if m.connection == "er":
         return erconn_id(c, cfg, config.circuit(cfg, m.circuit)), API_ERCONN
@@ -56,18 +58,18 @@ def _norm(rs: list[dict]) -> list:
             for r in rs]
 
 
-def up(c: arm.Client, cfg: Config) -> None:
+def up(c: core.Client, cfg: Config) -> None:
     maps = config.route_maps(cfg)
     if not maps:
-        print(f"  {arm.OK} no route-maps configured")
+        print(f"  {core.OK} no route-maps configured")
         return
-    arm.section(f"route-maps {', '.join(config.route_map_name(cfg, m) for m in maps)} "
+    core.section(f"route-maps {', '.join(config.route_map_name(cfg, m) for m in maps)} "
                 "(first one on a hub ~30 min: hub routing upgrade)")
     for m in maps:   # one at a time: concurrent routeMap PUTs on a hub conflict
         _route_map(c, cfg, m)
 
 
-def _route_map(c: arm.Client, cfg: Config, m: RouteMap) -> None:
+def _route_map(c: core.Client, cfg: Config, m: RouteMap) -> None:
     cid, capi = target(c, cfg, m)
     conn = arm.get(c, cid, capi)
     if not c.dry_run and (not conn or arm.state(conn) != "Succeeded"):
@@ -77,13 +79,13 @@ def _route_map(c: arm.Client, cfg: Config, m: RouteMap) -> None:
     rid, want = rm_id(c, cfg, m), rules(m)
     cur = arm.get(c, rid, API_RM)
     if cur and arm.state(cur) == "Succeeded" and _norm(cur["properties"].get("rules") or []) == _norm(want):
-        print(f"  {arm.OK} exists {config.route_map_name(cfg, m)} (rules unchanged)")
+        print(f"  {core.OK} exists {config.route_map_name(cfg, m)} (rules unchanged)")
     else:
         arm.put(c, rid, API_RM, {"properties": {"rules": want}}, timeout=3600)
     _wire(c, conn, cid, capi, m.direction, rid)
 
 
-def _wire(c: arm.Client, conn: dict | None, cid: str, capi: str, direction: str, rid: str | None) -> None:
+def _wire(c: core.Client, conn: dict | None, cid: str, capi: str, direction: str, rid: str | None) -> None:
     """Set (rid) or clear (None) the route-map refs on the connection; the rest of the connection
     is PUT back as read, so its routing tables and the connection itself are untouched."""
     if not conn:
@@ -99,15 +101,15 @@ def _wire(c: arm.Client, conn: dict | None, cid: str, capi: str, direction: str,
         else:
             rc.pop(k, None)
     if all((v or "").lower() == (rid or "").lower() for v in before.values()):
-        print(f"  {arm.OK} route-map already {'wired on' if rid else 'cleared from'} {cid.rsplit('/', 1)[-1]} ({direction})")
+        print(f"  {core.OK} route-map already {'wired on' if rid else 'cleared from'} {cid.rsplit('/', 1)[-1]} ({direction})")
         return
     props["routingConfiguration"] = rc
     arm.put(c, cid, capi, {"name": conn.get("name"), "properties": props}, timeout=3600)
 
 
-def down(c: arm.Client, cfg: Config) -> None:
+def down(c: core.Client, cfg: Config) -> None:
     """Detach from the connection first: Azure refuses to delete a referenced routeMap."""
-    arm.section("route-maps")
+    core.section("route-maps")
     for m in cfg.routeMaps:
         rid = rm_id(c, cfg, m)
         if not arm.get(c, rid, API_RM):
@@ -117,7 +119,7 @@ def down(c: arm.Client, cfg: Config) -> None:
         arm.delete(c, rid, API_RM)
 
 
-def show(c: arm.Client, cfg: Config) -> None:
+def show(c: core.Client, cfg: Config) -> None:
     for m in config.route_maps(cfg):
         x = arm.get(c, rm_id(c, cfg, m), API_RM)
         if not x:

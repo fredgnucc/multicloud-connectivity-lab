@@ -4,38 +4,39 @@ the other side of the Atlantic) back over BGP."""
 
 from __future__ import annotations
 
-from labkit import arm, circuit, config
+from labkit import config, core
+from labkit.azure import arm, expressroute
 from labkit.config import Circuit, Config
-from labkit.vwan import ergw_id
+from labkit.azure.vwan import ergw_id
 
 API_ERCONN = "2025-05-01"
 
 
-def erconn_id(c: arm.Client, cfg: Config, ci: Circuit) -> str:
+def erconn_id(c: core.Client, cfg: Config, ci: Circuit) -> str:
     return f"{ergw_id(c, cfg, config.hub(cfg, ci.hub))}/expressRouteConnections/{config.erconn_name(cfg, ci)}"
 
 
-def up(c: arm.Client, cfg: Config) -> None:
+def up(c: core.Client, cfg: Config) -> None:
     circuits = config.circuits(cfg)
-    arm.section(f"ExpressRoute connections {', '.join(config.erconn_name(cfg, x) for x in circuits)} (~5-10 min)")
-    arm.each(lambda ci: _connect(c, cfg, ci), circuits)
+    core.section(f"ExpressRoute connections {', '.join(config.erconn_name(cfg, x) for x in circuits)} (~5-10 min)")
+    core.each(lambda ci: _connect(c, cfg, ci), circuits)
 
 
-def _connect(c: arm.Client, cfg: Config, ci: Circuit) -> None:
+def _connect(c: core.Client, cfg: Config, ci: Circuit) -> None:
     # ensure: a re-PUT would drop a route-map associated by `up routemap`
     arm.ensure(c, erconn_id(c, cfg, ci), API_ERCONN, {
         "name": config.erconn_name(cfg, ci),
-        "properties": {"expressRouteCircuitPeering": {"id": circuit.peering_id(c, cfg, ci)},
+        "properties": {"expressRouteCircuitPeering": {"id": expressroute.peering_id(c, cfg, ci)},
                        "routingWeight": ci.routingWeight, "enableInternetSecurity": False}},
         timeout=2400)
 
 
-def down(c: arm.Client, cfg: Config) -> None:
-    arm.section("ExpressRoute connections")
-    arm.each(lambda ci: arm.delete(c, erconn_id(c, cfg, ci), API_ERCONN), [x for x in cfg.circuits if x.hub])
+def down(c: core.Client, cfg: Config) -> None:
+    core.section("ExpressRoute connections")
+    core.each(lambda ci: arm.delete(c, erconn_id(c, cfg, ci), API_ERCONN), [x for x in cfg.circuits if x.hub])
 
 
-def show(c: arm.Client, cfg: Config) -> None:
+def show(c: core.Client, cfg: Config) -> None:
     for ci in config.circuits(cfg):
         x = arm.get(c, erconn_id(c, cfg, ci), API_ERCONN)
         rc = ((x or {}).get("properties") or {}).get("routingConfiguration") or {}
