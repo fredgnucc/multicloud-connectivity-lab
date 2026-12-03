@@ -1,0 +1,25 @@
+name: New cloud, provider, metro or feature
+description: Propose an extension, e.g. AWS Direct Connect on the same MCR, another metro, another provider
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What should the lab do
+    validations:
+      required: true
+  - type: textarea
+    id: api
+    attributes:
+      label: APIs involved
+      description: The REST calls (ARM, Google Compute, Megaport, other) and the docs you found
+  - type: textarea
+    id: cost
+    attributes:
+      label: What it costs and when billing starts
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contribution
+      options:
+        - label: I can test it live and add the measured results to docs/results.md

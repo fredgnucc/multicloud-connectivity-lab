@@ -289,6 +289,8 @@ use): delete it and create a new one with `up circuit --cloud google`.
 
 ## Reference
 
+- [docs/results.md](docs/results.md): what we measured (time per step, routes, ping) and lessons
+  learned
 - [docs/reference/how-it-works.md](docs/reference/how-it-works.md): layers, what each one calls,
   addressing and VLANs, files, logs, the Virtual WAN scenario
 - [docs/reference/cost.md](docs/reference/cost.md): prices and when each bill starts and stops
@@ -314,3 +316,8 @@ use): delete it and create a new one with `up circuit --cloud google`.
   --cloud google --yes`, `down circuit --cloud google --yes`, then Part 2 again (the pairing key is
   single use).
 - `live` prints `AS None` for the circuit's peer ASN on some runs (cosmetic).
+
+## Contributing
+
+Issues and pull requests are welcome, especially measured results from other regions and metros.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under the [MIT License](LICENSE).

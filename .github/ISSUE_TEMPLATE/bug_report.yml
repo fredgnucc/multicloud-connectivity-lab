@@ -1,0 +1,45 @@
+name: Bug report
+description: A command failed or did something unexpected during a run
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Scrub before you paste: subscription / tenant / Google project IDs, Megaport UIDs, service and pairing keys, emails. Never paste lab.local.yaml or an API key.
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      placeholder: python lab.py up link --cloud azure,google --yes
+    validations:
+      required: true
+  - type: dropdown
+    id: scenario
+    attributes:
+      label: Scenario and clouds
+      options: [bgp - Azure only, bgp - Google only, bgp - Azure and Google, vwan]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Output of `python lab.py check` and `python lab.py status`
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: The run's log from logs/ (scrubbed)
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Regions and metros
+      placeholder: Azure swedencentral, peering location Zurich, Google europe-west6, Megaport ZUR1

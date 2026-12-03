@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Megaport API reference
+    url: https://dev.megaport.com/
+    about: Megaport REST API questions
+  - name: Azure ExpressRoute documentation
+    url: https://learn.microsoft.com/azure/expressroute/
+    about: ExpressRoute behavior and limits
+  - name: Google Cloud Partner Interconnect documentation
+    url: https://cloud.google.com/network-connectivity/docs/interconnect/concepts/partner-overview
+    about: Partner Interconnect behavior and limits
